@@ -69,7 +69,7 @@ other_nav_dropdowns =[
                 "GTEx":"/gtex/",\
                 # "AGE bot":"/agebot/",\
                 "Neanderthal age":"/neanderthalage/",\
-                "Proteomics Clock":"/protclock/",\
+                "ppAge":"/protclock/",\
                 "KEGG":"/kegg/",\
                 "Version check":"/vcheck/",\
             }, \
