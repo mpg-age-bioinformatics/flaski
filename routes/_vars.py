@@ -1,6 +1,6 @@
 import os
 
-_PRIVATE_ROUTES=['alphafold', 'rnaseq', "atacseq", "chipseq", "cutandtag", "asplicing", "intronret", "irfinder", "circrna", "mirna", "sixteens", "varcal", "riboseq","gsea", "aadatalake", "aadatalake_prot", "methylclock", "crispr", "chatbot", "plotai", "neanderthalage", "protclock", "jawmbot", "dataai","llms"]
+_PRIVATE_ROUTES=['alphafold', 'rnaseq', "atacseq", "chipseq", "cutandtag", "asplicing", "intronret", "irfinder", "circrna", "mirna", "sixteens", "varcal", "riboseq","gsea", "aadatalake", "aadatalake_prot", "methylclock", "crispr", "chatbot", "plotai", "neanderthalage", "jawmbot", "dataai","llms"]
 _PUBLIC_VIEWS = ['alphafold', 'rnaseq', "atacseq", "chipseq", "cutandtag", "asplicing", "intronret", "irfinder", "circrna", "mirna", "sixteens", "varcal", "riboseq","gsea"] #, "cbioportal"]
 
 if os.environ['FLASK_ENV'] != "development" :
@@ -65,11 +65,12 @@ other_nav_dropdowns =[
                 "Lifespan":"/lifespan/",\
                 "Datalake":"/aadatalake/",\
                 "Datalake Proteomics":"/aadatalake_prot/",\
+                "Proteome Atlas of Worm Aging":"/protatlaswormaging/",\
                 "cBioPortal":"/cbioportal/",\
                 "GTEx":"/gtex/",\
                 # "AGE bot":"/agebot/",\
                 "Neanderthal age":"/neanderthalage/",\
-                "Proteomics Clock":"/protclock/",\
+                "ppAge":"/protclock/",\
                 "KEGG":"/kegg/",\
                 "Version check":"/vcheck/",\
             }, \

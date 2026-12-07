@@ -1,4 +1,4 @@
-from myapp import app, PAGE_PREFIX, PRIVATE_ROUTES
+from myapp import app, PAGE_PREFIX
 from flask_login import current_user
 from flask_caching import Cache
 from flask import session
@@ -8,7 +8,7 @@ from dash.dependencies import Input, Output, State, MATCH, ALL
 from dash.exceptions import PreventUpdate
 from myapp.routes._utils import META_TAGS, navbar_A, protect_dashviews, make_navbar_logged
 import dash_bootstrap_components as dbc
-from myapp.routes.apps._utils import parse_import_json, parse_table, make_options, make_except_toast, ask_for_help, save_session, load_session, encode_session_app
+from myapp.routes.apps._utils import parse_import_json, make_options, make_except_toast, ask_for_help, save_session, load_session, encode_session_app
 from pyflaski.violinplot import make_figure, figure_defaults
 import os
 import uuid
@@ -21,16 +21,16 @@ import plotly.express as px
 import plotly.graph_objects as go
 from werkzeug.utils import secure_filename
 from myapp import db
-from myapp.models import UserLogging, PrivateRoutes
+from myapp.models import UserLogging
 from time import sleep
-from ._pseudoageclock import inference as pseudoage_inference
+from ._pseudoageclock import inference as pseudoage_inference, read_table, detect_gene_id_column, VERSIONS, DEFAULT_VERSION, MODELS, DEFAULT_MODELS, MODEL_LABELS, AGE_COLUMNS, run_info_line, write_results_xlsx
 
 
 PYFLASKI_VERSION=1#os.environ['PYFLASKI_VERSION']
 PYFLASKI_VERSION=str(PYFLASKI_VERSION)
 FONT_AWESOME = "https://use.fontawesome.com/releases/v5.7.2/css/all.css"
 
-dashapp = dash.Dash("protclock",url_base_pathname=f'{PAGE_PREFIX}/protclock/', meta_tags=META_TAGS, server=app, external_stylesheets=[dbc.themes.BOOTSTRAP, FONT_AWESOME], title="PseudoAge Clock", assets_folder=app.config["APP_ASSETS"])# , assets_folder="/flaski/flaski/static/dash/")
+dashapp = dash.Dash("protclock",url_base_pathname=f'{PAGE_PREFIX}/protclock/', meta_tags=META_TAGS, server=app, external_stylesheets=[dbc.themes.BOOTSTRAP, FONT_AWESOME], title="ppAge: Worm Proteomics Clock", assets_folder=app.config["APP_ASSETS"])# , assets_folder="/flaski/flaski/static/dash/")
 
 protect_dashviews(dashapp)
 
@@ -68,29 +68,70 @@ card_input_style={"height":"35px","width":"100%"}
 card_body_style={ "padding":"2px", "padding-top":"2px"}#,"margin":"0px"}
 # card_body_style={ "padding":"2px", "padding-top":"4px","padding-left":"18px"}
 
+def make_example_table():
+    """Small illustration of the expected input: one row per gene (WormBase ID), one column per sample."""
+    header=["WormBase","Group1_rep1","Group1_rep2","Group2_rep1","Group2_rep2","..."]
+    rows=[
+        ["WBGene00000001","6.21","6.35","7.02","6.88","..."],
+        ["WBGene00000002","5.48","5.61","5.12","5.30","..."],
+        ["WBGene00000003","7.90","7.84","8.15","8.22","..."],
+        ["...","...","...","...","...","..."],
+    ]
+    table=dbc.Table(
+        [html.Thead(html.Tr([html.Th(h) for h in header])),
+         html.Tbody([html.Tr([html.Td(c) for c in r]) for r in rows])],
+        bordered=True, size="sm", style={"textAlign":"center","marginBottom":"8px"},
+    )
+    notes=html.Ul(
+        [
+            html.Li("csv, tsv or xlsx; one row per gene, one column per sample."),
+            html.Li("One column with WormBase gene IDs (WBGene########); other text columns are ignored."),
+            html.Li("Sample columns are named <group>_<replicate>; samples sharing the <group> part are plotted together."),
+            html.Li("Values: log2 protein intensities (raw intensities are log2-transformed automatically)."),
+        ],
+        style={"fontSize":"0.9em","marginBottom":"0px"},
+    )
+    return html.Div([table, notes])
+
+
+def make_pseudoage_figure(out_df):
+    """One scatter panel per clock (PCR / AE / TF / BayesAge): one jittered point per sample, x = condition."""
+    from plotly.subplots import make_subplots
+    import numpy as np
+    clocks=[(MODEL_LABELS[k], AGE_COLUMNS[k]) for k in MODELS]  # subplot title, column
+    clocks=[c for c in clocks if c[1] in out_df.columns]
+    if not clocks:
+        raise ValueError(f"No ppAge columns found in the results (columns: {list(out_df.columns)}).")
+    fig=make_subplots(rows=1, cols=len(clocks), shared_yaxes=True, subplot_titles=[c[0] for c in clocks], horizontal_spacing=0.03)
+    conditions=list(dict.fromkeys(out_df["condition"]))
+    colors=px.colors.qualitative.Plotly
+    rng=np.random.default_rng(0)
+    for j,(label,col) in enumerate(clocks, start=1):
+        for i,cond in enumerate(conditions):
+            sub=out_df[out_df["condition"]==cond]
+            fig.add_trace(go.Scatter(x=i+rng.uniform(-0.25,0.25,len(sub)), y=sub[col], mode="markers", name=cond,
+                                     legendgroup=cond, showlegend=(j==1), marker=dict(color=colors[i%len(colors)], size=7),
+                                     text=sub["sampleID"], hovertemplate="%{text}<br>%{y:.3f}<extra>"+cond+"</extra>"),
+                          row=1, col=j)
+        fig.update_xaxes(tickmode="array", tickvals=list(range(len(conditions))), ticktext=conditions,
+                         range=[-0.6,len(conditions)-0.4], row=1, col=j)
+    fig.update_yaxes(title_text="Biological age (1.0 = mean life span)", row=1, col=1)
+    fig.update_layout(
+        title={'text': "ppAge inference", 'xanchor': 'left', 'yanchor': 'top', "font": {"size": 25, "color":"black"}},
+        legend_title_text="Condition", template="simple_white")
+    return fig
+
+
 @dashapp.callback(
     Output('protected-content', 'children'),
     Input('url', 'pathname'))
 def make_layout(pathname):
-    # Check if user is authorized
-    if "protclock" in PRIVATE_ROUTES :
-        appdb=PrivateRoutes.query.filter_by(route="protclock").first()
-        if not appdb:
-            return dcc.Location(pathname=f"{PAGE_PREFIX}/", id="index")
-        allowed_users=appdb.users
-        if not allowed_users:
-            return dcc.Location(pathname=f"{PAGE_PREFIX}/", id="index")
-        if current_user.id not in allowed_users :
-            allowed_domains=appdb.users_domains
-            if current_user.domain not in allowed_domains:
-                return dcc.Location(pathname=f"{PAGE_PREFIX}/", id="index")
-
     eventlog = UserLogging(email=current_user.email, action="visit protclock")
     db.session.add(eventlog)
     db.session.commit()
     protected_content=html.Div(
         [
-            make_navbar_logged("PseudoAge: Biological age prediction with single-worm proteomics",current_user),
+            make_navbar_logged("ppAge: Biological age prediction with single-worm proteomics",current_user),
             html.Div(id="app-content"),
             navbar_A,
             html.Div(id="redirect-violin"),
@@ -126,7 +167,14 @@ def make_app_content(pathname):
                                 color="primary",
                                 style={"width":"100%"}
                             ),
-                            dcc.Download(id="example-session")
+                            dbc.Modal(
+                                [
+                                    dbc.ModalHeader(dbc.ModalTitle("Example input")),
+                                    dbc.ModalBody(make_example_table()),
+                                    dbc.ModalFooter(dbc.Button("Close", id="example-close-btn", color="secondary", n_clicks=0)),
+                                ],
+                                id="example-modal", is_open=False, size="lg", centered=True,
+                            )
                         ],
                         id="example-session-div",
                         width=3,
@@ -161,6 +209,25 @@ def make_app_content(pathname):
                             # ),
                             width=12,
                             style={"padding-right":"4px"}
+                        ),
+                    ],
+                    align="start",
+                    justify="betweem",
+                    className="g-0",
+                ),
+                dbc.Row(
+                    [
+                        dbc.Col(
+                                [
+                                    dbc.Label("ppAge clock version"),
+                                    dcc.Dropdown( options=make_options(list(VERSIONS.keys())), value=DEFAULT_VERSION,
+                                                  clearable=False, id='clock_version', multi=False),
+                                    dcc.Checklist( options=[ {"label":f" {MODEL_LABELS[m]}", "value":m} for m in ["PCR","BA2","AE","TF"] ],
+                                                   value=DEFAULT_MODELS, id='clock_models', inline=True,
+                                                   labelStyle={"margin-right":"12px"}, style={"margin-top":"6px"})
+                                ],
+                            width=12,
+                            style={"padding-right":"4px","margin-top":"6px"}
                         ),
                     ],
                     align="start",
@@ -254,6 +321,7 @@ def make_app_content(pathname):
             children=[
                 html.Div(id="fig-output"),
                 dcc.Store(id='outdf_'),
+                dcc.Store(id='run_info'),
 
                 html.Div(
                     [
@@ -334,7 +402,7 @@ def make_app_content(pathname):
                         dbc.ModalHeader("File name"), # dbc.ModalTitle(
                         dbc.ModalBody(
                             [
-                                dcc.Input(id='pdf-filename', value="pseudoage.pdf", type='text', style={"width":"100%"})
+                                dcc.Input(id='pdf-filename', value="ppAge_prediction.pdf", type='text', style={"width":"100%"})
                             ]
                         ),
                         dbc.ModalFooter(
@@ -370,7 +438,7 @@ def make_app_content(pathname):
                         dbc.ModalHeader("File name"), # dbc.ModalTitle(
                         dbc.ModalBody(
                             [
-                                dcc.Input(id='result-filename', value="pseudoage.xlsx", type='text', style={"width":"100%"})
+                                dcc.Input(id='result-filename', value="ppAge_prediction.xlsx", type='text', style={"width":"100%"})
                             ]
                         ),
                         dbc.ModalFooter(
@@ -408,12 +476,32 @@ def read_session_redis(session_id):
         return dash.no_update, dash.no_update, dash.no_update
 
 
+def read_clock_upload(contents, filename, last_modified):
+    if not filename or not isinstance(contents, str) or not contents.startswith("data:"):
+        raise ValueError("Select an input file.")
+    if not filename.lower().endswith(".json"):
+        return read_table(contents, filename), {}
+    saved = parse_import_json(contents, filename, last_modified, current_user.id, cache, "protclock")
+    table = json.loads(saved["df"])
+    if saved.get("df_orient") == "split":
+        df = pd.DataFrame(**table)
+    else:
+        df = pd.DataFrame(table)
+        # Older exports used reset_index() on the uploaded table's RangeIndex.
+        first = df.columns[0]
+        if first in ("index", "level_0") and df[first].tolist() == list(range(len(df))):
+            df = df.drop(columns=first)
+    return df, saved
+
+
 @dashapp.callback( 
     [Output('x_val', 'options'),
     Output('upload-data','children'),
     Output('toast-read_input_file','children'),
     Output({ "type":"traceback", "index":"read_input_file" },'data'),
-    Output('x_val', 'value')],
+    Output('x_val', 'value'),
+    Output('clock_version', 'value'),
+    Output('clock_models', 'value')],
     Input('upload-data', 'contents'),
     State('upload-data', 'filename'),
     State('upload-data', 'last_modified'),
@@ -425,36 +513,26 @@ def read_input_file(contents,filename,last_modified,session_id):
         raise dash.exceptions.PreventUpdate
 
     try:
-        if filename.split(".")[-1] == "json":
-            app_data=parse_import_json(contents,filename,last_modified,current_user.id,cache, "protclock")
-            df=pd.read_json(app_data["df"])
-            cols=df.columns.tolist()
-            cols_=make_options(cols)
-            filename=app_data["filename"]
-            try:
-                x_val = app_data["pa"]["x_val"]
-                if x_val not in cols:
-                    x_val = cols[0]  # fallback to first column
-            except Exception:
-                x_val = cols[0]
-
-        else:
-            df=parse_table(contents,filename,last_modified,current_user.id,cache,"protclock")
-            app_data=dash.no_update
-            cols=df.columns.tolist()
-            cols_=make_options(cols)
-            x_val=cols[0]
+        df, saved = read_clock_upload(contents, filename, last_modified)
+        cols = df.columns.tolist()
+        params = saved.get("pa", {})
+        x_val = params.get("x_val")
+        if x_val not in cols:
+            x_val = detect_gene_id_column(df) or cols[0]
+        filename = saved.get("filename", filename)
+        version = params.get("clock_version", DEFAULT_VERSION) if saved else dash.no_update
+        models = params.get("clock_models", DEFAULT_MODELS) if saved else dash.no_update
 
         upload_text=html.Div(
             [ html.A(filename, id='upload-data-text') ],
             style={ 'textAlign': 'center', "margin-top": 4, "margin-bottom": 4}
         )     
-        return [ cols_, upload_text, None, None,  x_val]
+        return make_options(cols), upload_text, None, None, x_val, version, models
 
     except Exception as e:
         tb_str=''.join(traceback.format_exception(None, e, e.__traceback__))
         toast=make_except_toast("There was a problem reading your input file:","read_input_file", e, current_user,"protclock")
-        return [ dash.no_update, dash.no_update, toast, tb_str, dash.no_update ]
+        return dash.no_update, dash.no_update, toast, tb_str, dash.no_update, dash.no_update, dash.no_update
 
 
 
@@ -474,6 +552,8 @@ def read_input_file(contents,filename,last_modified,session_id):
     Input("save-session-btn","n_clicks"),
     Input("saveas-session-btn","n_clicks"),
     State('x_val', 'value'),
+    State('clock_version', 'value'),
+    State('clock_models', 'value'),
     [State('session-id', 'data'),
     State('upload-data', 'contents'),
     State('upload-data', 'filename'),
@@ -488,6 +568,8 @@ def make_fig_output(
         save_session_btn,
         saveas_session_btn,
         gene_id_column,
+        clock_version,
+        clock_models,
         session_id,
         contents,
         filename,
@@ -509,11 +591,18 @@ def make_fig_output(
     download_buttons_style_hide={"max-width":"150px","width":"100%","margin":"4px",'display': 'none'}
 
     try:
-        df=parse_table(contents,filename,last_modified,current_user.id,cache,"protclock")
+        df, _ = read_clock_upload(contents, filename, last_modified)
+        out_df = pseudoage_inference(df, gene_id_column, version=clock_version or DEFAULT_VERSION, models=clock_models)
 
-        out_df = pseudoage_inference(df, gene_id_column, cache)
-
-        session_data={ "session_data": {"app": { "protclock": {"filename":upload_data_text ,'last_modified':last_modified,"df":df.reset_index().to_json(), "pa": { "x_val": gene_id_column }} } } }
+        clock_session = {
+            "filename": upload_data_text,
+            "last_modified": last_modified,
+            "df": df.to_json(orient="split", double_precision=15),
+            "df_orient": "split",
+            "pa": {"x_val": gene_id_column, "clock_version": clock_version or DEFAULT_VERSION,
+                   "clock_models": DEFAULT_MODELS if clock_models is None else clock_models},
+        }
+        session_data = {"session_data": {"app": {"protclock": clock_session}}}
         session_data["APP_VERSION"]=app.config['APP_VERSION']
         session_data["PYFLASKI_VERSION"]=PYFLASKI_VERSION
             
@@ -554,20 +643,21 @@ def make_fig_output(
 
     if n_clicks > 0:
         try:
-            fig = go.Figure( )
-            fig = px.box(out_df, x='condition', y='PseudoAge', color='condition', points='all')
-            fig.update_layout(
-                    title={
-                        'text': "PseudoAge inference",
-                        'xanchor': 'left',
-                        'yanchor': 'top' ,
-                        "font": {"size": 25, "color":"black"  } } )
-            fig_config={ 'modeBarButtonsToRemove':["toImage"], 'displaylogo': False}
-            fig=dcc.Graph(figure=fig,config=fig_config,  id="graph")
+            fig = make_pseudoage_figure(out_df)
+            fig_config = {
+                "displayModeBar": True,
+                "displaylogo": False,
+                "toImageButtonOptions": {"format": "png", "filename": "ppAge_prediction", "scale": 2},
+            }
+            fig = dcc.Graph(figure=fig, config=fig_config, id="graph")
 
-            # changed
-            # return fig, None, session_data, None, download_buttons_style_show
-            # as session data is no longer required for downloading the figure
+            if "unscorable_clocks" in out_df:
+                skipped = out_df.loc[out_df["unscorable_clocks"] != "", ["sampleID", "unscorable_clocks"]]
+                warning = dbc.Alert([
+                    "No usable signal for the following samples and clocks:",
+                    html.Ul([html.Li(f"{sample}: {clocks}") for sample, clocks in skipped.itertuples(index=False)]),
+                ], color="warning")
+                fig = [warning, fig]
 
             eventlog = UserLogging(email=current_user.email,action="display figure protclock")
             db.session.add(eventlog)
@@ -584,29 +674,25 @@ def make_fig_output(
 
 
 @dashapp.callback(
-    Output('example-session', 'data'),
-    Input('example-session-btn',"n_clicks"),
+    Output('example-modal', 'is_open'),
+    Input('example-session-btn', "n_clicks"),
+    Input('example-close-btn', "n_clicks"),
+    State('example-modal', 'is_open'),
     prevent_initial_call=True,
 )
-def download_example(n_clicks):
-    if n_clicks is None or n_clicks == 0:
-        return
-    example_filename="example_for_pseudoage.xlsx"
-
-    eventlog = UserLogging(email=current_user.email,action="download example input for pseudoage")
-    db.session.add(eventlog)
-    db.session.commit()
-
-    for_outdf = []
-    for i in range(10):
-        for_outdf.append({'WormBaseID': f'WBGene{str(i).zfill(8)}',
-                            'Group1_1': i,
-                            'Group1_2': i+1, 
-                            'Group2_1': i+10,
-                            'Group2_2': i+13,
-        })
-    outdf = pd.DataFrame().from_dict(for_outdf)
-    return dcc.send_data_frame(outdf.to_excel, example_filename, sheet_name="data", index=False)
+def show_example(n_open, n_close, is_open):
+    """Example button opens a pop-up table describing the expected input format."""
+    ctx = dash.callback_context
+    if not ctx.triggered:
+        raise PreventUpdate
+    if ctx.triggered[0]['prop_id'].split('.')[0] == 'example-session-btn':
+        if not n_open:
+            raise PreventUpdate
+        eventlog = UserLogging(email=current_user.email, action="view example input for ppAge")
+        db.session.add(eventlog)
+        db.session.commit()
+        return True
+    return False
 
 
 @dashapp.callback(
@@ -676,20 +762,36 @@ def download_pdf(n_clicks,graph, pdf_filename):
 
 
 @dashapp.callback(
+    Output('run_info', 'data'),
+    Input('outdf_', 'data'),
+    State('clock_version', 'value'),
+    State('upload-data-text', 'children'),
+    prevent_initial_call=True
+)
+def store_run_info(outdf, clock_version, input_filename):
+    """Record when the results were produced, with which input file and clock version."""
+    if not outdf:
+        raise PreventUpdate
+    columns = pd.read_json(outdf, orient='split').columns.tolist()
+    return run_info_line(clock_version or DEFAULT_VERSION, input_filename, columns, user=current_user.email)
+
+
+@dashapp.callback(
     Output('download-result', 'data'),
     Input('result-filename-download',"n_clicks"),
     #Input('download-result-btn',"n_clicks"),
     State('outdf_', 'data'),
+    State('run_info', 'data'),
     State("result-filename", "value"),
     State("result-filename-modal", 'is_open'),
     prevent_initial_call=True
 )
-def download_csv(n_clicks, outdf, csv_filename, is_open):
+def download_csv(n_clicks, outdf, run_info, csv_filename, is_open):
     if n_clicks is None or n_clicks == 0:
         return
 
     if not csv_filename:
-        csv_filename="pseudoage.xlsx"
+        csv_filename="ppAge_prediction.xlsx"
     csv_filename=secure_filename(csv_filename)
     if csv_filename.split(".")[-1] != "xlsx":
         csv_filename=f'{csv_filename}.xlsx'
@@ -700,7 +802,11 @@ def download_csv(n_clicks, outdf, csv_filename, is_open):
 
     outdf = pd.read_json(outdf, orient='split')
 
-    return dcc.send_data_frame(outdf.to_excel, csv_filename, sheet_name="data", index=False)
+    # first row: run date/time, input file name and ppAge version; column headers start on row 2
+    def write_xlsx(buf, df=outdf, info=run_info):
+        write_results_xlsx(buf, df, info or run_info_line(DEFAULT_VERSION, None, df.columns.tolist(), user=current_user.email))
+
+    return dcc.send_bytes(write_xlsx, csv_filename)
 
 
 @dashapp.callback(
@@ -718,7 +824,12 @@ def pseudoage_to_violin(n_clicks, outdf):
 
     # Filter data
     outdf = pd.read_json(outdf, orient='split')
-    violin_df = outdf[["condition", "PseudoAge"]].dropna()
+    # the violin app plots one y column: use the first selected clock (order: PCR, AE, TF, BayesAge)
+    age_cols = [AGE_COLUMNS[k] for k in MODELS if AGE_COLUMNS[k] in outdf.columns]
+    if not age_cols:
+        raise PreventUpdate
+    age_col = age_cols[0]
+    violin_df = outdf[["condition", age_col]].dropna()
 
     if violin_df.empty:
         raise PreventUpdate
@@ -726,14 +837,14 @@ def pseudoage_to_violin(n_clicks, outdf):
     # Use default parameters and override values to match the original generated figure
     pa = figure_defaults()
     pa["x_val"] = "condition"
-    pa["y_val"] = "PseudoAge"
+    pa["y_val"] = age_col
     # pa["style"] = "Boxplot and Swarmplot"
     pa["style"] = "Boxplot"
     pa["plot_type"] = "box"
     pa["points"] = "false"
     pa["legend_title"] = "Condition"
     pa["ylabel"] = "Biological Age (1.0 = mean life span)"
-    pa["title"] = "PseudoAge prediction (Jun2025 ver)"
+    pa["title"] = "Proteomic Age Prediction"
 
     # Prepare session data for violinplot app
     session_data = {
