@@ -156,6 +156,7 @@ def _load(name, version=DEFAULT_VERSION):
             m = {"gene_names": list(b["gene_names"]), "age_range": b["age_range"].numpy(),
                  "expected": b["expected"].numpy(), "spearman_r": b["spearman_r"].numpy(),
                  "n_genes": int(b["n_genes"])}
+            m["top"] = np.argsort(-np.abs(m["spearman_r"]), kind="stable")[:m["n_genes"]]
         elif name == "AE":
             n_genes = len(m["gene_names"])
             enc = AE(n_genes).encoder
@@ -249,11 +250,13 @@ def _prepare_matrix(target_df, gene_id_column, version=DEFAULT_VERSION):
     df.index = ids.values
     df = df[df.index != "NA"]
     df = df[~df.index.duplicated(keep="first")]
+    empty_columns = df.isna().all()
     df = df.apply(pd.to_numeric, errors="coerce")
-    df = df.dropna(axis=1, how="all")
+    # Keep empty samples so the result can flag them. Ignore text-only annotation columns.
+    df = df.loc[:, df.notna().any() | empty_columns].replace([np.inf, -np.inf], np.nan)
     if df.shape[1] == 0:
         raise ValueError("No numeric sample columns found in the input.")
-    if np.nanmax(df.to_numpy(dtype=float)) > 100:
+    if df.max().max() > 100:
         df = np.log2(df.where(df > 0))  # raw intensities -> log2; zeros/negatives -> missing
     df = df.clip(lower=0)
     return df.T.astype(np.float32)  # samples x genes
@@ -301,7 +304,7 @@ def _bayesage2_predict(m, samples_by_gene):
     """BayesAge 2.0 (Costa et al. 2023 adaptation): Poisson log-likelihood over the age grid, using the
     top-|Spearman r| genes of the stored LOWESS reference. Mirrors swppy BayesAge2Clock._predict_one_sample."""
     genes = m["gene_names"]
-    top = np.argsort(-np.abs(m["spearman_r"]), kind="stable")[: m["n_genes"]]
+    top = m["top"]
     expected = m["expected"][top]
     expected = np.where((expected <= 0) | np.isnan(expected), 1e-6, expected)       # (G, A)
     # total counts per sample over ALL input genes (training normalises by the whole proteome)
@@ -381,8 +384,21 @@ def inference(target_df, gene_id_column, cache=None, models: Optional[List[str]]
     sample_ids = list(samples_by_gene.index.astype(str))
     result_df = pd.DataFrame({"sampleID": sample_ids})
     result_df["condition"] = ["_".join(x.split("_")[:-1]) if "_" in x else x for x in sample_ids]
+    unscorable = [[] for _ in sample_ids]
     for name in models:
-        result_df[AGE_COLUMNS[name]] = _embed_and_predict(name, samples_by_gene, version)
+        model = _load(name, version)
+        genes = model["gene_names"]
+        if name == "BA2":
+            genes = [genes[i] for i in model["top"]]
+        measured = samples_by_gene.columns.intersection(genes)
+        usable = samples_by_gene[measured].gt(0).any(axis=1).to_numpy()
+        result_df[AGE_COLUMNS[name]] = np.nan
+        if usable.any():
+            result_df.loc[usable, AGE_COLUMNS[name]] = _embed_and_predict(name, samples_by_gene.loc[usable], version)
+        for i in np.flatnonzero(~usable):
+            unscorable[i].append(MODEL_LABELS[name])
+    if any(unscorable):
+        result_df["unscorable_clocks"] = [", ".join(names) for names in unscorable]
     result_df.attrs["coverage"] = coverage
     result_df.attrs["version"] = version
     return result_df

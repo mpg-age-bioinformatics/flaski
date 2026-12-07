@@ -19,7 +19,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from myapp import db
 from myapp.models import UserLogging
-from ._protatlaswormaging import read_meta_table, study_names, genotype_options, condition_options, gene_options, load_expression, run_pca, read_overview_pca, data_embargoed
+from ._protatlaswormaging import read_meta_table, study_names, genotype_options, condition_options, gene_options, load_expression, run_pca, read_overview_pca, data_embargoed, ExpressionEmbargoed, EMBARGO_MESSAGE
 
 FONT_AWESOME = "https://use.fontawesome.com/releases/v5.7.2/css/all.css"
 
@@ -122,9 +122,6 @@ def make_batch_overview_tab():
                    "each protein's mean across studies, so a study that covers only one age or condition loses that "
                    "difference too. Hover over a point to highlight its study.", style={"color": "#6c757d"}),
     ])
-
-
-EMBARGO_MESSAGE = "Data will be available upon manuscript publication."
 
 
 def make_landing(meta=None):
@@ -483,12 +480,12 @@ def submit(n_clicks, studies, genotypes, conditions, genes, shared=None):
     """Load the selected studies' expression, filter by genotype / condition (/ genes), then show PCA and the matrix."""
     if not n_clicks:
         raise PreventUpdate
-    if data_embargoed():
+    try:
+        expr, obs, symbols = load_expression(cache, studies, genotypes, conditions, genes, only_shared=bool(shared))
+    except ExpressionEmbargoed:
         db.session.add(UserLogging(email=current_user.email, action="submit protatlaswormaging (embargoed)"))
         db.session.commit()
         return dbc.Alert(EMBARGO_MESSAGE, color="info", style={"margin": "10px"}), None, None
-    try:
-        expr, obs, symbols = load_expression(cache, studies, genotypes, conditions, genes, only_shared=bool(shared))
     except FileNotFoundError:
         return dbc.Alert(EMBARGO_MESSAGE, color="info", style={"margin": "10px"}), None, None
     except ValueError as e:
@@ -598,8 +595,11 @@ def download_expression(n_clicks, selection):
     """Selected expression matrix (genes as rows, samples as columns) as csv."""
     if not n_clicks or not selection:
         raise PreventUpdate
-    expr, obs, symbols = load_expression(cache, selection["studies"], selection["genotypes"],
-                                         selection["conditions"], selection["genes"], only_shared=selection.get("only_shared", False))
+    try:
+        expr, obs, symbols = load_expression(cache, selection["studies"], selection["genotypes"],
+                                             selection["conditions"], selection["genes"], only_shared=selection.get("only_shared", False))
+    except ExpressionEmbargoed:
+        raise PreventUpdate
     out = expr.T
     out.insert(0, "gene_symbol", [symbols.get(g, "") for g in out.index])
     out.index.name = "gene_id"

@@ -29,12 +29,16 @@ def study_names(meta):
 
 studies_dir = os.path.join(path_to_files, "studies")
 _STUDY_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+EMBARGO_MESSAGE = "Data will be available upon manuscript publication."
+
+
+class ExpressionEmbargoed(PermissionError):
+    """Expression data has not been released."""
 
 
 def data_embargoed():
-    """True while the expression data must not be shown: forced by PROTATLAS_EMBARGO=1, and automatic when no
-    <study>.X.npy matrix has been deployed (only the metadata is then available)."""
-    if os.environ.get("PROTATLAS_EMBARGO", "").strip().lower() in ("1", "true", "yes", "on"):
+    """Release expression data only with an explicit PROTATLAS_EMBARGO=0 and deployed matrices."""
+    if os.environ.get("PROTATLAS_EMBARGO", "").strip().lower() not in ("0", "false", "no", "off"):
         return True
     return next(Path(studies_dir).glob("*.X.npy"), None) is None if os.path.isdir(studies_dir) else True
 
@@ -139,6 +143,8 @@ def load_expression(cache, studies, genotypes=None, conditions=None, genes=None,
     Returns (expr, obs, symbols): expr = samples x genes float32 DataFrame (index sample_id, columns WBGene id),
     obs = sample metadata indexed like expr, symbols = {gene_id: gene_symbol}.
     """
+    if data_embargoed():
+        raise ExpressionEmbargoed(EMBARGO_MESSAGE)
     if not studies:
         raise ValueError("Select at least one study.")
     want_genes = list(dict.fromkeys(genes)) if genes else None

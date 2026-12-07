@@ -8,7 +8,7 @@ from dash.dependencies import Input, Output, State, MATCH, ALL
 from dash.exceptions import PreventUpdate
 from myapp.routes._utils import META_TAGS, navbar_A, protect_dashviews, make_navbar_logged
 import dash_bootstrap_components as dbc
-from myapp.routes.apps._utils import parse_import_json, parse_table, make_options, make_except_toast, ask_for_help, save_session, load_session, encode_session_app
+from myapp.routes.apps._utils import parse_import_json, make_options, make_except_toast, ask_for_help, save_session, load_session, encode_session_app
 from pyflaski.violinplot import make_figure, figure_defaults
 import os
 import uuid
@@ -23,7 +23,7 @@ from werkzeug.utils import secure_filename
 from myapp import db
 from myapp.models import UserLogging
 from time import sleep
-from ._pseudoageclock import inference as pseudoage_inference, inference_from_file as pseudoage_inference_file, detect_gene_id_column, VERSIONS, DEFAULT_VERSION, MODELS, DEFAULT_MODELS, MODEL_LABELS, AGE_COLUMNS, run_info_line, write_results_xlsx
+from ._pseudoageclock import inference as pseudoage_inference, read_table, detect_gene_id_column, VERSIONS, DEFAULT_VERSION, MODELS, DEFAULT_MODELS, MODEL_LABELS, AGE_COLUMNS, run_info_line, write_results_xlsx
 
 
 PYFLASKI_VERSION=1#os.environ['PYFLASKI_VERSION']
@@ -476,12 +476,32 @@ def read_session_redis(session_id):
         return dash.no_update, dash.no_update, dash.no_update
 
 
+def read_clock_upload(contents, filename, last_modified):
+    if not filename or not isinstance(contents, str) or not contents.startswith("data:"):
+        raise ValueError("Select an input file.")
+    if not filename.lower().endswith(".json"):
+        return read_table(contents, filename), {}
+    saved = parse_import_json(contents, filename, last_modified, current_user.id, cache, "protclock")
+    table = json.loads(saved["df"])
+    if saved.get("df_orient") == "split":
+        df = pd.DataFrame(**table)
+    else:
+        df = pd.DataFrame(table)
+        # Older exports used reset_index() on the uploaded table's RangeIndex.
+        first = df.columns[0]
+        if first in ("index", "level_0") and df[first].tolist() == list(range(len(df))):
+            df = df.drop(columns=first)
+    return df, saved
+
+
 @dashapp.callback( 
     [Output('x_val', 'options'),
     Output('upload-data','children'),
     Output('toast-read_input_file','children'),
     Output({ "type":"traceback", "index":"read_input_file" },'data'),
-    Output('x_val', 'value')],
+    Output('x_val', 'value'),
+    Output('clock_version', 'value'),
+    Output('clock_models', 'value')],
     Input('upload-data', 'contents'),
     State('upload-data', 'filename'),
     State('upload-data', 'last_modified'),
@@ -493,36 +513,26 @@ def read_input_file(contents,filename,last_modified,session_id):
         raise dash.exceptions.PreventUpdate
 
     try:
-        if filename.split(".")[-1] == "json":
-            app_data=parse_import_json(contents,filename,last_modified,current_user.id,cache, "protclock")
-            df=pd.read_json(app_data["df"])
-            cols=df.columns.tolist()
-            cols_=make_options(cols)
-            filename=app_data["filename"]
-            try:
-                x_val = app_data["pa"]["x_val"]
-                if x_val not in cols:
-                    x_val = cols[0]  # fallback to first column
-            except Exception:
-                x_val = cols[0]
-
-        else:
-            df=parse_table(contents,filename,last_modified,current_user.id,cache,"protclock")
-            app_data=dash.no_update
-            cols=df.columns.tolist()
-            cols_=make_options(cols)
-            x_val=detect_gene_id_column(df) or cols[0]  # preselect the column holding WBGene IDs (e.g. "WormBase")
+        df, saved = read_clock_upload(contents, filename, last_modified)
+        cols = df.columns.tolist()
+        params = saved.get("pa", {})
+        x_val = params.get("x_val")
+        if x_val not in cols:
+            x_val = detect_gene_id_column(df) or cols[0]
+        filename = saved.get("filename", filename)
+        version = params.get("clock_version", DEFAULT_VERSION) if saved else dash.no_update
+        models = params.get("clock_models", DEFAULT_MODELS) if saved else dash.no_update
 
         upload_text=html.Div(
             [ html.A(filename, id='upload-data-text') ],
             style={ 'textAlign': 'center', "margin-top": 4, "margin-bottom": 4}
         )     
-        return [ cols_, upload_text, None, None,  x_val]
+        return make_options(cols), upload_text, None, None, x_val, version, models
 
     except Exception as e:
         tb_str=''.join(traceback.format_exception(None, e, e.__traceback__))
         toast=make_except_toast("There was a problem reading your input file:","read_input_file", e, current_user,"protclock")
-        return [ dash.no_update, dash.no_update, toast, tb_str, dash.no_update ]
+        return dash.no_update, dash.no_update, toast, tb_str, dash.no_update, dash.no_update, dash.no_update
 
 
 
@@ -581,14 +591,18 @@ def make_fig_output(
     download_buttons_style_hide={"max-width":"150px","width":"100%","margin":"4px",'display': 'none'}
 
     try:
-        df=parse_table(contents,filename,last_modified,current_user.id,cache,"protclock")
+        df, _ = read_clock_upload(contents, filename, last_modified)
+        out_df = pseudoage_inference(df, gene_id_column, version=clock_version or DEFAULT_VERSION, models=clock_models)
 
-        if filename and filename.split(".")[-1] == "json":
-            out_df = pseudoage_inference(df, gene_id_column, version=clock_version or DEFAULT_VERSION, models=clock_models)  # table restored from a saved session
-        else:
-            out_df = pseudoage_inference_file(contents, gene_id_column, filename, version=clock_version or DEFAULT_VERSION, models=clock_models)
-
-        session_data={ "session_data": {"app": { "protclock": {"filename":upload_data_text ,'last_modified':last_modified,"df":df.reset_index().to_json(), "pa": { "x_val": gene_id_column, "clock_version": clock_version, "clock_models": clock_models }} } } }
+        clock_session = {
+            "filename": upload_data_text,
+            "last_modified": last_modified,
+            "df": df.to_json(orient="split", double_precision=15),
+            "df_orient": "split",
+            "pa": {"x_val": gene_id_column, "clock_version": clock_version or DEFAULT_VERSION,
+                   "clock_models": DEFAULT_MODELS if clock_models is None else clock_models},
+        }
+        session_data = {"session_data": {"app": {"protclock": clock_session}}}
         session_data["APP_VERSION"]=app.config['APP_VERSION']
         session_data["PYFLASKI_VERSION"]=PYFLASKI_VERSION
             
@@ -630,12 +644,20 @@ def make_fig_output(
     if n_clicks > 0:
         try:
             fig = make_pseudoage_figure(out_df)
-            fig_config={ 'modeBarButtonsToRemove':["toImage"], 'displaylogo': False}
-            fig=dcc.Graph(figure=fig,config=fig_config,  id="graph")
+            fig_config = {
+                "displayModeBar": True,
+                "displaylogo": False,
+                "toImageButtonOptions": {"format": "png", "filename": "ppAge_prediction", "scale": 2},
+            }
+            fig = dcc.Graph(figure=fig, config=fig_config, id="graph")
 
-            # changed
-            # return fig, None, session_data, None, download_buttons_style_show
-            # as session data is no longer required for downloading the figure
+            if "unscorable_clocks" in out_df:
+                skipped = out_df.loc[out_df["unscorable_clocks"] != "", ["sampleID", "unscorable_clocks"]]
+                warning = dbc.Alert([
+                    "No usable signal for the following samples and clocks:",
+                    html.Ul([html.Li(f"{sample}: {clocks}") for sample, clocks in skipped.itertuples(index=False)]),
+                ], color="warning")
+                fig = [warning, fig]
 
             eventlog = UserLogging(email=current_user.email,action="display figure protclock")
             db.session.add(eventlog)
