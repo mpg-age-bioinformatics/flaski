@@ -80,12 +80,12 @@ def make_overview_figure(scores, x="TSNE1", y="TSNE2"):
     palette = px.colors.qualitative.Alphabet + px.colors.qualitative.Dark24
     for i, study in enumerate(studies):
         d = scores[scores["study"] == study]
-        fig.add_trace(go.Scattergl(
+        fig.add_trace(go.Scatter(
             x=d[x], y=d[y], mode="markers", name=study, legendgroup=study,
             marker=dict(size=6, color=palette[i % len(palette)], opacity=0.85),
             hovertemplate="<b>" + study + "</b><extra></extra>"))      # study only: no sample ids / labels
-    fig.add_trace(go.Scattergl(x=[], y=[], mode="markers", showlegend=False, hoverinfo="skip", name="_highlight",
-                               marker=dict(size=9, opacity=1, line=dict(width=1, color="#222222"))))
+    fig.add_trace(go.Scatter(x=[], y=[], mode="markers", showlegend=False, hoverinfo="skip", name="_highlight",
+                             marker=dict(size=9, opacity=1, line=dict(width=1, color="#222222"))))
     # no axis lines / ticks / titles (t-SNE axes carry no scale) and fixed margins so the plot area cannot drift
     fig.update_layout(template="simple_white", autosize=True, height=700, margin=dict(l=10, r=10, t=10, b=10),
                       legend=dict(itemsizing="constant", font=dict(size=10)), hovermode="closest")
