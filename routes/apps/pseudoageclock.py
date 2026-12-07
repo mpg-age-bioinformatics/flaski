@@ -8,7 +8,7 @@ from dash.dependencies import Input, Output, State, MATCH, ALL
 from dash.exceptions import PreventUpdate
 from myapp.routes._utils import META_TAGS, navbar_A, protect_dashviews, make_navbar_logged
 import dash_bootstrap_components as dbc
-from myapp.routes.apps._utils import parse_import_json, make_options, make_except_toast, ask_for_help, save_session, load_session, encode_session_app
+from myapp.routes.apps._utils import parse_import_json, read_inline_table, make_options, make_except_toast, ask_for_help, save_session, load_session, encode_session_app
 from pyflaski.violinplot import make_figure, figure_defaults
 import os
 import uuid
@@ -772,7 +772,7 @@ def store_run_info(outdf, clock_version, input_filename):
     """Record when the results were produced, with which input file and clock version."""
     if not outdf:
         raise PreventUpdate
-    columns = pd.read_json(outdf, orient='split').columns.tolist()
+    columns = read_inline_table(outdf, orient='split').columns.tolist()
     return run_info_line(clock_version or DEFAULT_VERSION, input_filename, columns, user=current_user.email)
 
 
@@ -800,7 +800,7 @@ def download_csv(n_clicks, outdf, run_info, csv_filename, is_open):
     db.session.add(eventlog)
     db.session.commit()
 
-    outdf = pd.read_json(outdf, orient='split')
+    outdf = read_inline_table(outdf, orient='split')
 
     # first row: run date/time, input file name and ppAge version; column headers start on row 2
     def write_xlsx(buf, df=outdf, info=run_info):
@@ -823,7 +823,7 @@ def pseudoage_to_violin(n_clicks, outdf):
     from time import sleep
 
     # Filter data
-    outdf = pd.read_json(outdf, orient='split')
+    outdf = read_inline_table(outdf, orient='split')
     # the violin app plots one y column: use the first selected clock (order: PCR, AE, TF, BayesAge)
     age_cols = [AGE_COLUMNS[k] for k in MODELS if AGE_COLUMNS[k] in outdf.columns]
     if not age_cols:

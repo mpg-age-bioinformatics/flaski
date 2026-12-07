@@ -9,10 +9,9 @@ from dash.dependencies import Input, Output, State, MATCH, ALL
 from dash.exceptions import PreventUpdate
 from myapp.routes._utils import META_TAGS, navbar_A, protect_dashviews, make_navbar_logged
 import dash_bootstrap_components as dbc
-from myapp.routes.apps._utils import parse_import_json, parse_table, make_options, make_except_toast, ask_for_help, save_session, load_session, make_table, encode_session_app
+from myapp.routes.apps._utils import parse_import_json, parse_table, read_inline_table, make_options, make_except_toast, ask_for_help, save_session, load_session, make_table, encode_session_app
 import os
 import uuid
-import pandas as pd
 from time import sleep
 # from plotly.io import write_image
 from werkzeug.utils import secure_filename
@@ -375,7 +374,7 @@ def pca_to_iscatterplot(n_clicks, datasets, genotype, condition, pca_store):
         if not pca_store:
             raise PreventUpdate
         
-        pca_df = pd.read_json(pca_store["df"])
+        pca_df = read_inline_table(pca_store["df"])
         pca_pa = pca_store["pa"]
 
         pca_pa["xcols"]=pca_df.columns.tolist()

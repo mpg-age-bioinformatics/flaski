@@ -3,6 +3,7 @@ import os
 import json
 import base64
 import tempfile
+from pathlib import Path
 import pandas as pd
 from flask_login import current_user
 import dash_bootstrap_components as dbc
@@ -267,7 +268,22 @@ def parse_import_json(contents,filename,last_modified,session_id,cache,appname):
         session_import=session_import["session_data"]["app"][appname]
 
         return session_import
-    return _parse_import_json(contents,filename,last_modified,session_id,cache,appname)
+    imported = _parse_import_json(contents,filename,last_modified,session_id,cache,appname)
+    # Some apps consume these fields directly, including on a cache hit.
+    for key in ("df", "df_ge"):
+        if key not in imported or (key == "df_ge" and imported[key] == "none"):
+            continue
+        value = imported[key]
+        if not isinstance(value, str) or not isinstance(json.loads(value), (dict, list)):
+            raise ValueError(f"Session field {key} must contain a JSON table.")
+    return imported
+
+
+def read_inline_table(value, *, orient=None):
+    """Parse table contents from an upload or browser store without resolving a filename or URL."""
+    if not isinstance(value, str):
+        raise ValueError("Expected a JSON table.")
+    return pd.read_json(io.StringIO(value), orient=orient)
 
 def parse_table(contents,filename,last_modified,session_id,cache,appname):
     if not filename:
@@ -294,8 +310,8 @@ def parse_table(contents,filename,last_modified,session_id,cache,appname):
     if filename.split(".")[-1] == "json" :
         import_json=parse_import_json(contents,filename,last_modified,session_id,cache,appname)
         df=import_json["df"]
-        return pd.read_json(df)
-    return pd.read_json(_parse_table(contents,filename,last_modified,session_id,cache))
+        return read_inline_table(df)
+    return read_inline_table(_parse_table(contents,filename,last_modified,session_id,cache))
 
 def make_options(valuesin):
     opts=[]
@@ -304,18 +320,26 @@ def make_options(valuesin):
     return opts
 
 
-def check_user_path(filename,current_user) :
-    user_id=str(current_user.id)
-    users_data=app.config['USERS_DATA']
-    user_path=os.path.join(users_data, user_id)
-    user_path=f'{user_path}/'
-    if user_path == filename[:len(user_path)] :
-        file_path = filename.split(user_path)[-1]
-        if not os.path.isdir(user_path):
-            os.makedirs(user_path)
-    else:
-        file_path=None
-    return user_path, file_path
+def resolve_user_path(filename, user, *, allow_root=False):
+    """Return the validated filesystem path; allow the support share only via its admin link."""
+    storage = Path(app.config["USERS_DATA"]).absolute()
+    home = storage / str(user.id)
+    path = Path(filename).absolute()
+    if home.is_symlink() or not path.is_relative_to(home):
+        raise PermissionError("Target does not belong to user.")
+    relative = path.relative_to(home)
+    if ".." in relative.parts:
+        raise PermissionError("Target does not belong to user.")
+    root = home.resolve()
+    if relative.parts[:1] == ("__shared_sessions__",) and (home / "__shared_sessions__").is_symlink():
+        share = storage.resolve() / "shared_sessions"
+        if not user.administrator or (home / "__shared_sessions__").resolve() != share:
+            raise PermissionError("Target does not belong to user.")
+        root = share
+    target = path.resolve()
+    if not target.is_relative_to(root) or (target == root and not allow_root):
+        raise PermissionError("Target does not belong to user.")
+    return target
 
 def make_save_toast(filename,id, header="Save"):
     toast=dbc.Toast( f'{filename}',
@@ -331,55 +355,35 @@ def make_save_toast(filename,id, header="Save"):
     return toast
 
 def save_session(session_data, filename,current_user, func ):
-    if filename.split(".")[-1] == "ses":
-        filename=filename.replace(".ses",".json")
-    if filename.split(".")[-1] == "json" :
-        ## check that path is user path
-        user_path, file_path= check_user_path(filename,current_user)
-        if file_path :
-            with open(filename,"w") as json_file:
-                json.dump(session_data, json_file)
-            toast=make_save_toast(file_path,func)
-        else:
-            raise Exception("Target does not belong to user.")
-    else:
+    filename = Path(filename)
+    if filename.suffix == ".ses":
+        filename = filename.with_suffix(".json")
+    if filename.suffix != ".json":
         raise Exception("Not a session file.")
-    return toast
+    target = resolve_user_path(filename, current_user)
+    if target.suffix != ".json":
+        raise ValueError("Not a session file.")
+    home = Path(app.config["USERS_DATA"]) / str(current_user.id)
+    home.mkdir(parents=True, exist_ok=True)
+    with target.open("w") as json_file:
+        json.dump(session_data, json_file)
+    return make_save_toast(str(filename.relative_to(home)), func)
 
 def load_session( filename,current_user ):
-    if filename.split(".")[-1] == "ses" :
-        
-        ## check that path is user path
-        user_path, file_path= check_user_path(filename,current_user)
-        if file_path :
-            dt = datetime.now()
-            ts = datetime.timestamp(dt)
-            session_data, session_app, msg = check_app(filename)
-            if session_app == "iscatterplot" :
-                session_data=scatterplot_import(session_data, last_modified=ts)
- 
-            elif session_app == "david" :
-                session_data, david_df, report_stats = david_import(session_data, last_modified=ts)
-
-            elif session_app == "icellplot" :
-                session_data = cellplot_import(session_data, last_modified=ts)
-    
-        else:
-            raise Exception("Target does not belong to user.")
-
-    elif filename.split(".")[-1] == "json" :
-        ## check that path is user path
-        user_path, file_path= check_user_path(filename,current_user)
-        if file_path :
-            with open(filename,"r") as json_file:
-                session_data=json.load( json_file )
-            # toast=make_save_toast(file_path,func,header="Load")
-        else:
-            raise Exception("Target does not belong to user.")
-
-    else:
-        raise Exception("Not a session file.")
-
+    target = resolve_user_path(filename, current_user)
+    if target.suffix != Path(filename).suffix or target.suffix not in (".json", ".ses"):
+        raise ValueError("Not a session file.")
+    if target.suffix == ".json":
+        with target.open() as json_file:
+            return json.load(json_file)
+    ts = datetime.now().timestamp()
+    session_data, session_app, msg = check_app(str(target))
+    if session_app == "iscatterplot":
+        session_data = scatterplot_import(session_data, last_modified=ts)
+    elif session_app == "david":
+        session_data, david_df, report_stats = david_import(session_data, last_modified=ts)
+    elif session_app == "icellplot":
+        session_data = cellplot_import(session_data, last_modified=ts)
     return session_data
 
 def encode_session_file(filename, current_user ):

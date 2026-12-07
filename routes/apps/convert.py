@@ -8,7 +8,7 @@ from dash.dependencies import Input, Output, State, MATCH, ALL
 from dash.exceptions import PreventUpdate
 from myapp.routes._utils import META_TAGS, navbar_A, protect_dashviews, make_navbar_logged
 import dash_bootstrap_components as dbc
-from myapp.routes.apps._utils import parse_import_json, parse_table, make_options, make_except_toast, ask_for_help, save_session, load_session, check_app, scatterplot_import, david_import, cellplot_import
+from myapp.routes.apps._utils import parse_import_json, parse_table, read_inline_table, make_options, make_except_toast, ask_for_help, save_session, load_session, check_app, scatterplot_import, david_import, cellplot_import
 from pyflaski.scatterplot import make_figure, figure_defaults
 import os
 import uuid
@@ -186,8 +186,8 @@ def read_input_file(contents,filename,last_modified,session_id):
     elif session_app == "david" :
         session_data, david_df, report_stats = david_import(session_data, last_modified=last_modified)
 
-        david_df=pd.read_json(david_df)
-        report_stats=pd.read_json(report_stats)
+        david_df = read_inline_table(david_df)
+        report_stats = read_inline_table(report_stats)
 
         import io
         output = io.BytesIO()

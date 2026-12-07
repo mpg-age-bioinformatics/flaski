@@ -8,7 +8,7 @@ from dash.dependencies import Input, Output, State, MATCH, ALL
 from dash.exceptions import PreventUpdate
 from myapp.routes._utils import META_TAGS, navbar_A, protect_dashviews, make_navbar_logged
 import dash_bootstrap_components as dbc
-from myapp.routes.apps._utils import parse_import_json, parse_table, make_options, make_except_toast, ask_for_help, save_session, load_session, encode_session_file
+from myapp.routes.apps._utils import read_inline_table, resolve_user_path, encode_session_file
 import os
 import uuid
 # import traceback
@@ -268,12 +268,16 @@ def make_app_content(pathname,sortby):
             if ui_path[-1] != "/":
                 ui_path=f'{ui_path}/'
 
-    os_path=os.path.join(user_path, ui_path)
+    requested_path = os.path.join(user_path, ui_path)
+    try:
+        os_path = resolve_user_path(requested_path, current_user, allow_root=not (load or download or delete))
+    except PermissionError:
+        return dcc.Location(pathname=f'{PAGE_PREFIX}/storage/', refresh=True, id='index'), dash.no_update
 
     if load : 
         if not os.path.isfile(os_path):
             return dcc.Location(pathname=f'{PAGE_PREFIX}/storage/', refresh=True, id='index'), dash.no_update #, session_data
-        session_data=encode_session_file(os_path, current_user )
+        session_data=encode_session_file(requested_path, current_user)
         load_app=session_data["app_name"]
         session["session_data"]=session_data
         from time import sleep
@@ -290,9 +294,11 @@ def make_app_content(pathname,sortby):
     if delete : 
         if not os.path.exists( os_path ):
             return dcc.Location(pathname=f'{PAGE_PREFIX}/storage/', refresh=True, id='index'), dash.no_update#  , session_data
-        if os.path.isdir(os_path):
+        if os.path.islink(requested_path):
+            os.unlink(requested_path)
+        elif os.path.isdir(os_path):
             shutil.rmtree(os_path)
-        if os.path.isfile(os_path):
+        elif os.path.isfile(os_path):
             os.remove(os_path)
 
         ui_path="/".join( ui_path.split("/")[:-1] )
@@ -365,7 +371,12 @@ def make_app_content(pathname,sortby):
             continue
         if hide_dotfile == 'yes' and filename[0] == '.':
             continue
-        filepath = os.path.join(os_path, filename)
+        filepath = os.path.join(requested_path, filename)
+        if os.path.islink(filepath):
+            try:
+                resolve_user_path(filepath, current_user, allow_root=True)
+            except PermissionError:
+                continue
         stat_res = os.stat(filepath)
         info = {}
         info['Name'] = filename
@@ -543,8 +554,8 @@ def update_table( f_name, f_size, f_modified, finder_data, sortby):
     new_sortby=buttons_dic[button_id]
 
     contents=finder_data["contents"]
-    contents_df=pd.read_json(finder_data["contents_df"])
-    user_path=finder_data["user_path"]
+    contents_df=read_inline_table(finder_data["contents_df"])
+    user_path=os.path.join(app.config["USERS_DATA"], str(current_user.id))
     if sortby:
         old_sortby=list(sortby.keys())[0]
         old_sortby_type=sortby[old_sortby]
@@ -620,7 +631,7 @@ def saveas_makedir(mkdir_n,saveas_n,  contents, upload_filename, last_modified, 
             if upload_filename.split(".")[-1] != "json":
                 upload_filename=f'{upload_filename}.json'  
 
-            os_path=os.path.join(os_path, upload_filename )
+            os_path=resolve_user_path(os.path.join(os_path, upload_filename), current_user)
 
             if os.path.exists(os_path):
                 mod=dbc.Modal(
@@ -757,7 +768,9 @@ def saveas_makedir(mkdir_n,saveas_n,  contents, upload_filename, last_modified, 
             if filename.split(".")[-1] != "json":
                 filename=f'{filename}.json'  
 
-            os_path=os.path.join(os_path, filename )
+            os_path=resolve_user_path(os.path.join(os_path, filename), current_user)
+            if os_path.suffix != ".json":
+                raise ValueError("Not a session file.")
 
 
             total_user=get_size(user_path)
@@ -817,7 +830,7 @@ def saveas_makedir(mkdir_n,saveas_n,  contents, upload_filename, last_modified, 
 
             dirname=secure_filename(dirname)
 
-            os_path=os.path.join(os_path, dirname )
+            os_path=resolve_user_path(os.path.join(os_path, dirname), current_user)
 
             if not os.path.isdir(os_path):
                 os.makedirs(os_path)
