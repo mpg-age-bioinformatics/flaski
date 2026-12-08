@@ -65,12 +65,12 @@ other_nav_dropdowns =[
                 "Lifespan":"/lifespan/",\
                 "Datalake":"/aadatalake/",\
                 "Datalake Proteomics":"/aadatalake_prot/",\
-                "Proteome Atlas of Worm Aging":"/protatlaswormaging/",\
                 "cBioPortal":"/cbioportal/",\
                 "GTEx":"/gtex/",\
                 # "AGE bot":"/agebot/",\
                 "Neanderthal age":"/neanderthalage/",\
                 "ppAge":"/protclock/",\
+                "ppAge: Data":"/protatlaswormaging/",\
                 "KEGG":"/kegg/",\
                 "Version check":"/vcheck/",\
             }, \
