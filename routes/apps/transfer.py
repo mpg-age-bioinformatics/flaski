@@ -48,7 +48,8 @@ dashapp.layout=dbc.Row(
 def request_change( pathname):
     token=pathname.split("/transfer/")[-1]
     s_id=FTPSubmissions.verify_submission_token(token)
-    if not s_id :
+    s = FTPSubmissions.query.get(s_id) if s_id else None
+    if s is None:
         request_form=dbc.Form(
            [ 
                 html.H2("Error", style={'textAlign': 'center'} ),
@@ -57,7 +58,6 @@ def request_change( pathname):
         )
         return request_form
 
-    s=FTPSubmissions.query.get(s_id)
     submission_file=s.file_name
 
     if not os.path.isfile(submission_file) :
@@ -96,7 +96,9 @@ def request_change( pathname):
 def release_request(n_clicks, pathname):
     token=pathname.split("/transfer/")[-1]
     s_id=FTPSubmissions.verify_submission_token(token)
-    s=FTPSubmissions.query.get(s_id)
+    s = FTPSubmissions.query.get(s_id) if s_id else None
+    if s is None:
+        return dbc.Alert("Invalid or expired submission link.", color="danger")
     submission_file=s.file_name
     filename=os.path.basename(submission_file)
     dest=os.path.join("/mpcdf",filename)
@@ -140,8 +142,10 @@ def release_request(n_clicks, pathname):
 
         with connection:
             with connection.cursor() as cursor:
-                sql=( f"UPDATE users SET uploaded = {today} WHERE user = '{ftp_user}';" )  
-                response=cursor.execute(sql)
+                cursor.execute(
+                    "UPDATE users SET uploaded = %s WHERE user = %s",
+                    (today, ftp_user),
+                )
             connection.commit()
 
     except:
